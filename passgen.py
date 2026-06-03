@@ -1,0 +1,435 @@
+#!/usr/bin/env python3
+"""
+passgen.py — terminalowy generator i menedżer haseł
+Przechowuje hasła w zaszyfrowanym vault (AES-256-GCM + Argon2id)
+
+Użycie:
+  pg                        # generuj hasło (interaktywnie)
+  pg -n 3 -l 24             # 3 hasła po 24 znaki
+  pg get <label>            # pobierz hasło
+  pg get <label> -c         # skopiuj do schowka
+  pg ls                     # lista etykiet
+  pg rm <label>             # usuń wpis
+  pg import passwords.txt   # importuj z plaintext (migracja)
+  pg export                 # wyeksportuj wszystko (plaintext, ostrożnie)
+
+Wymagania:
+  pip install cryptography argon2-cffi pyperclip
+"""
+
+import secrets
+import string
+import argparse
+import os
+import sys
+import json
+import getpass
+from datetime import datetime
+from pathlib import Path
+
+# ── Opcjonalne zależności ────────────────────────────────────────────────────
+try:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.exceptions import InvalidTag
+except ImportError:
+    print("Brak biblioteki 'cryptography'. Zainstaluj: pip install cryptography")
+    sys.exit(1)
+
+try:
+    from argon2.low_level import hash_secret_raw, Type
+    HAS_ARGON2 = True
+except ImportError:
+    HAS_ARGON2 = False
+    import hashlib
+
+try:
+    import pyperclip
+    HAS_CLIPBOARD = True
+except ImportError:
+    HAS_CLIPBOARD = False
+
+# ── Stałe ───────────────────────────────────────────────────────────────────
+VAULT_PATH = Path.home() / ".config" / "passgen" / "vault.enc"
+SALT_SIZE  = 32
+NONCE_SIZE = 12
+KEY_SIZE   = 32  # 256 bit
+
+# ── Klucz z master password ─────────────────────────────────────────────────
+def derive_key(password: str, salt: bytes) -> bytes:
+    pwd_bytes = password.encode("utf-8")
+    if HAS_ARGON2:
+        return hash_secret_raw(
+            secret=pwd_bytes,
+            salt=salt,
+            time_cost=3,
+            memory_cost=65536,  # 64 MB
+            parallelism=4,
+            hash_len=KEY_SIZE,
+            type=Type.ID,
+        )
+    else:
+        # Fallback: PBKDF2 (słabszy, ale lepszy niż nic)
+        return hashlib.pbkdf2_hmac("sha256", pwd_bytes, salt, 600_000, KEY_SIZE)
+
+def _kdf_info() -> str:
+    return "Argon2id" if HAS_ARGON2 else "PBKDF2-SHA256 (zainstaluj argon2-cffi dla lepszego bezpieczeństwa)"
+
+# ── Szyfrowanie / deszyfrowanie ──────────────────────────────────────────────
+def encrypt_vault(data: dict, password: str) -> bytes:
+    salt  = secrets.token_bytes(SALT_SIZE)
+    key   = derive_key(password, salt)
+    nonce = secrets.token_bytes(NONCE_SIZE)
+    aesgcm = AESGCM(key)
+    plaintext = json.dumps(data, ensure_ascii=False).encode("utf-8")
+    ciphertext = aesgcm.encrypt(nonce, plaintext, None)
+    return salt + nonce + ciphertext
+
+def decrypt_vault(raw: bytes, password: str) -> dict:
+    salt       = raw[:SALT_SIZE]
+    nonce      = raw[SALT_SIZE:SALT_SIZE + NONCE_SIZE]
+    ciphertext = raw[SALT_SIZE + NONCE_SIZE:]
+    key = derive_key(password, salt)
+    aesgcm = AESGCM(key)
+    try:
+        plaintext = aesgcm.decrypt(nonce, ciphertext, None)
+    except InvalidTag:
+        print("❌  Błędne master password lub uszkodzony vault.")
+        sys.exit(1)
+    return json.loads(plaintext.decode("utf-8"))
+
+# ── Vault I/O ────────────────────────────────────────────────────────────────
+def load_vault(password: str) -> dict:
+    if not VAULT_PATH.exists():
+        return {}
+    raw = VAULT_PATH.read_bytes()
+    return decrypt_vault(raw, password)
+
+def save_vault(data: dict, password: str) -> None:
+    VAULT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    VAULT_PATH.write_bytes(encrypt_vault(data, password))
+    VAULT_PATH.chmod(0o600)
+
+def get_master_password(confirm: bool = False) -> str:
+    pwd = getpass.getpass("🔑  Master password: ")
+    if not pwd:
+        print("❌  Master password nie może być pusty.")
+        sys.exit(1)
+    if confirm:
+        pwd2 = getpass.getpass("🔑  Potwierdź master password: ")
+        if pwd != pwd2:
+            print("❌  Hasła nie pasują.")
+            sys.exit(1)
+    return pwd
+
+def vault_exists() -> bool:
+    return VAULT_PATH.exists()
+
+# ── Git sync ─────────────────────────────────────────────────────────────────
+def git_push(label: str = "update") -> None:
+    import subprocess
+    repo = VAULT_PATH.parent
+    if not (repo / ".git").exists():
+        return  # repo nie skonfigurowane — cicho pomiń
+
+    def run(cmd):
+        return subprocess.run(cmd, cwd=repo, capture_output=True, text=True)
+
+    # Sprawdź czy jest cokolwiek do commitowania
+    status = run(["git", "status", "--porcelain"])
+    if not status.stdout.strip():
+        return  # nic się nie zmieniło
+
+    run(["git", "add", "vault.enc"])
+    run(["git", "commit", "-m", f"vault: {label}"])
+    result = run(["git", "push"])
+
+    if result.returncode == 0:
+        print("  ☁️   Zsynchronizowano z GitHub.")
+    else:
+        # Nie przerywaj działania — vault już zapisany lokalnie
+        print(f"  ⚠️   Git push nieudany: {result.stderr.strip()}")
+
+# ── Generator haseł ──────────────────────────────────────────────────────────
+def generate_password(length: int, use_upper: bool, use_digits: bool, use_special: bool) -> str:
+    alphabet = string.ascii_lowercase
+    required = []
+    if use_upper:
+        alphabet += string.ascii_uppercase
+        required.append(secrets.choice(string.ascii_uppercase))
+    if use_digits:
+        alphabet += string.digits
+        required.append(secrets.choice(string.digits))
+    if use_special:
+        special = "!@#$%^&*()-_=+[]{}|;:,.<>?"
+        alphabet += special
+        required.append(secrets.choice(special))
+    remaining = length - len(required)
+    chars = required + [secrets.choice(alphabet) for _ in range(remaining)]
+    secrets.SystemRandom().shuffle(chars)
+    return "".join(chars)
+
+# ── Komendy ──────────────────────────────────────────────────────────────────
+def cmd_generate(args) -> None:
+    """Generuj hasło i zapisz do vault."""
+    use_upper   = not args.no_upper
+    use_digits  = not args.no_digits
+    use_special = not args.no_special
+
+    print(f"\n🔐 Generator haseł  [{_kdf_info()}]")
+    print(f"   Długość: {args.length}  |  Liczba: {args.count}")
+    print(f"   Opcje: {'ABCD ' if use_upper else ''}{'0-9 ' if use_digits else ''}{'!@# ' if use_special else ''}")
+    print("─" * 60)
+
+    passwords = {}
+    for i in range(args.count):
+        password = generate_password(args.length, use_upper, use_digits, use_special)
+
+        if args.label:
+            label = args.label if args.count == 1 else f"{args.label}_{i+1}"
+        else:
+            prompt = f"\n  🏷️  Etykieta dla hasła {i+1}/{args.count} (Enter = pomiń): "
+            raw    = input(prompt).strip()
+            label  = raw if raw else f"haslo_{i+1}"
+
+        print(f"  ✅ {label}: \033[1;32m{password}\033[0m")
+        passwords[label] = password
+
+    print("\n" + "─" * 60)
+
+    master = get_master_password(confirm=not vault_exists())
+    vault = load_vault(master)
+
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    for label, password in passwords.items():
+        if label in vault:
+            # Zachowaj historię poprzednich wartości
+            history = vault[label].get("history", [])
+            history.append({"password": vault[label]["password"], "ts": vault[label]["ts"]})
+            vault[label] = {"password": password, "ts": timestamp, "history": history}
+        else:
+            vault[label] = {"password": password, "ts": timestamp, "history": []}
+
+    save_vault(vault, master)
+    print(f"  💾 Zapisano do vault: {VAULT_PATH}")
+    git_push(f"add: {', '.join(passwords.keys())}")
+    print(f"✔  Gotowe! Wygenerowano {args.count} hasło/haseł.\n")
+
+
+def cmd_get(args) -> None:
+    """Pobierz hasło z vault."""
+    if not vault_exists():
+        print("❌  Vault nie istnieje. Wygeneruj najpierw jakieś hasło.")
+        sys.exit(1)
+
+    master = get_master_password()
+    vault  = load_vault(master)
+
+    label = args.label
+    if label not in vault:
+        # Fuzzy search
+        matches = [k for k in vault if label.lower() in k.lower()]
+        if not matches:
+            print(f"❌  Brak etykiety '{label}' w vault.")
+            sys.exit(1)
+        if len(matches) == 1:
+            label = matches[0]
+            print(f"  ℹ️  Znaleziono: {label}")
+        else:
+            print(f"  Dopasowania dla '{label}':")
+            for m in matches:
+                print(f"    • {m}")
+            sys.exit(0)
+
+    entry = vault[label]
+    password = entry["password"]
+    ts = entry["ts"]
+
+    print(f"\n  🏷️  {label}  [{ts}]")
+    print(f"  🔑  \033[1;32m{password}\033[0m\n")
+
+    if args.copy:
+        if HAS_CLIPBOARD:
+            pyperclip.copy(password)
+            print("  📋  Skopiowano do schowka.\n")
+        else:
+            print("  ⚠️   Zainstaluj pyperclip aby używać -c: pip install pyperclip\n")
+
+
+def cmd_ls(args) -> None:
+    """Wylistuj etykiety."""
+    if not vault_exists():
+        print("Vault jest pusty.")
+        return
+
+    master = get_master_password()
+    vault  = load_vault(master)
+
+    if not vault:
+        print("Vault jest pusty.")
+        return
+
+    print(f"\n{'Etykieta':<30}  {'Data dodania':<20}  {'Wersji'}")
+    print("─" * 60)
+    for label, entry in sorted(vault.items()):
+        versions = len(entry.get("history", [])) + 1
+        print(f"  {label:<28}  {entry['ts']:<20}  {versions}")
+    print(f"\n  Łącznie: {len(vault)} wpisów  |  vault: {VAULT_PATH}\n")
+
+
+def cmd_rm(args) -> None:
+    """Usuń wpis z vault."""
+    if not vault_exists():
+        print("❌  Vault nie istnieje.")
+        sys.exit(1)
+
+    master = get_master_password()
+    vault  = load_vault(master)
+
+    if args.label not in vault:
+        print(f"❌  Brak etykiety '{args.label}'.")
+        sys.exit(1)
+
+    confirm = input(f"  ⚠️  Usunąć '{args.label}'? [t/N]: ").strip().lower()
+    if confirm != "t":
+        print("  Anulowano.")
+        return
+
+    del vault[args.label]
+    save_vault(vault, master)
+    git_push(f"rm: {args.label}")
+    print(f"  ✅ Usunięto '{args.label}'.")
+
+
+def cmd_import(args) -> None:
+    """Importuj z plaintext passwords.txt (migracja)."""
+    src = Path(args.file)
+    if not src.exists():
+        print(f"❌  Plik '{src}' nie istnieje.")
+        sys.exit(1)
+
+    entries = []
+    with open(src, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            # Format: [2026-05-29 14:04:47]  label:  password
+            try:
+                ts_part, rest = line.split("]", 1)
+                ts = ts_part.lstrip("[")
+                rest = rest.strip()
+                label, password = rest.split(":", 1)
+                entries.append({
+                    "label":    label.strip(),
+                    "password": password.strip(),
+                    "ts":       ts,
+                })
+            except ValueError:
+                print(f"  ⚠️  Pominięto linię: {line}")
+
+    print(f"  ℹ️  Znaleziono {len(entries)} wpisów w {src}")
+    for e in entries:
+        print(f"    • {e['label']:<25}  [{e['ts']}]")
+
+    confirm = input("\n  Importować do vault? [t/N]: ").strip().lower()
+    if confirm != "t":
+        print("  Anulowano.")
+        return
+
+    master = get_master_password(confirm=not vault_exists())
+    vault  = load_vault(master)
+
+    imported = 0
+    for e in entries:
+        label = e["label"]
+        if label not in vault:
+            vault[label] = {"password": e["password"], "ts": e["ts"], "history": []}
+        else:
+            # Dodaj do historii, nie nadpisuj
+            history = vault[label].get("history", [])
+            history.append({"password": e["password"], "ts": e["ts"]})
+            vault[label]["history"] = history
+        imported += 1
+
+    save_vault(vault, master)
+    git_push(f"import: {imported} wpisów")
+    print(f"\n  ✅ Zaimportowano {imported} wpisów.")
+    print(f"  ⚠️  Usuń teraz {src}: rm {src}\n")
+
+
+def cmd_export(args) -> None:
+    """Eksportuj do plaintext (do git diff / backup)."""
+    if not vault_exists():
+        print("❌  Vault nie istnieje.")
+        sys.exit(1)
+
+    print("  ⚠️  Export zapisze hasła w PLAINTEXT. Używaj ostrożnie.")
+    confirm = input("  Kontynuować? [t/N]: ").strip().lower()
+    if confirm != "t":
+        print("  Anulowano.")
+        return
+
+    master = get_master_password()
+    vault  = load_vault(master)
+
+    out = Path(args.output)
+    with open(out, "w", encoding="utf-8") as f:
+        for label, entry in sorted(vault.items()):
+            f.write(f"[{entry['ts']}]  {label + ':':<30}  {entry['password']}\n")
+
+    print(f"  ✅ Wyeksportowano {len(vault)} wpisów do {out}")
+    print(f"  ⚠️  Pamiętaj: rm {out}  po użyciu.\n")
+
+
+# ── Main ─────────────────────────────────────────────────────────────────────
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="passgen — zaszyfrowany menedżer haseł",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    sub = parser.add_subparsers(dest="command")
+
+    # pg get <label>
+    p_get = sub.add_parser("get", help="Pobierz hasło")
+    p_get.add_argument("label")
+    p_get.add_argument("-c", "--copy", action="store_true", help="Kopiuj do schowka")
+
+    # pg ls
+    sub.add_parser("ls", help="Lista etykiet")
+
+    # pg rm <label>
+    p_rm = sub.add_parser("rm", help="Usuń wpis")
+    p_rm.add_argument("label")
+
+    # pg import <plik>
+    p_import = sub.add_parser("import", help="Importuj z plaintext passwords.txt")
+    p_import.add_argument("file", nargs="?", default="passwords.txt")
+
+    # pg export
+    p_export = sub.add_parser("export", help="Eksportuj do plaintext")
+    p_export.add_argument("-o", "--output", default="passwords_export.txt")
+
+    # pg (generate) — domyślna komenda + flagi
+    parser.add_argument("-l", "--length",     type=int, default=16)
+    parser.add_argument("-n", "--count",      type=int, default=1)
+    parser.add_argument("--label",            type=str, default="")
+    parser.add_argument("--no-upper",         action="store_true")
+    parser.add_argument("--no-digits",        action="store_true")
+    parser.add_argument("--no-special",       action="store_true")
+
+    args = parser.parse_args()
+
+    if   args.command == "get":    cmd_get(args)
+    elif args.command == "ls":     cmd_ls(args)
+    elif args.command == "rm":     cmd_rm(args)
+    elif args.command == "import": cmd_import(args)
+    elif args.command == "export": cmd_export(args)
+    else:
+        if args.length < 8:
+            print("⚠️  Minimalna długość to 8 znaków.")
+            return
+        cmd_generate(args)
+
+
+if __name__ == "__main__":
+    main()
