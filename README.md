@@ -41,6 +41,7 @@ pg get github             # retrieve password
 pg get github -c          # copy to clipboard
 pg ls                     # list labels
 pg rm github              # delete entry
+pg passwd                 # change master password
 pg import passwords.txt   # migrate from plaintext
 pg export                 # export to plaintext (careful)
 ```
@@ -111,6 +112,7 @@ pg get github             # pobierz hasło
 pg get github -c          # skopiuj do schowka
 pg ls                     # lista etykiet
 pg rm github              # usuń wpis
+pg passwd                 # zmień master password
 pg import passwords.txt   # migracja z plaintext
 pg export                 # eksport do plaintext (ostrożnie)
 ```

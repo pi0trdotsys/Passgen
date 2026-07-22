@@ -10,6 +10,7 @@ Użycie:
   pg get <label> -c         # skopiuj do schowka
   pg ls                     # lista etykiet
   pg rm <label>             # usuń wpis
+  pg passwd                 # zmień master password
   pg import passwords.txt   # importuj z plaintext (migracja)
   pg export                 # wyeksportuj wszystko (plaintext, ostrożnie)
 
@@ -109,13 +110,13 @@ def save_vault(data: dict, password: str) -> None:
     VAULT_PATH.write_bytes(encrypt_vault(data, password))
     VAULT_PATH.chmod(0o600)
 
-def get_master_password(confirm: bool = False) -> str:
-    pwd = getpass.getpass("🔑  Master password: ")
+def get_master_password(confirm: bool = False, label: str = "Master password") -> str:
+    pwd = getpass.getpass(f"🔑  {label}: ")
     if not pwd:
         print("❌  Master password nie może być pusty.")
         sys.exit(1)
     if confirm:
-        pwd2 = getpass.getpass("🔑  Potwierdź master password: ")
+        pwd2 = getpass.getpass(f"🔑  Potwierdź {label.lower()}: ")
         if pwd != pwd2:
             print("❌  Hasła nie pasują.")
             sys.exit(1)
@@ -300,6 +301,26 @@ def cmd_rm(args) -> None:
     print(f"  ✅ Usunięto '{args.label}'.")
 
 
+def cmd_passwd(args) -> None:
+    """Zmień master password — odszyfruj vault starym i zapisz ponownie nowym."""
+    if not vault_exists():
+        print("❌  Vault nie istnieje.")
+        sys.exit(1)
+
+    print(f"\n🔑  Zmiana master password  [{_kdf_info()}]")
+    old_master = get_master_password(label="Obecne master password")
+    vault = load_vault(old_master)  # kończy z błędem, jeśli hasło złe
+
+    new_master = get_master_password(confirm=True, label="Nowe master password")
+    if new_master == old_master:
+        print("❌  Nowe master password musi się różnić od obecnego.")
+        sys.exit(1)
+
+    save_vault(vault, new_master)
+    git_push("change master password")
+    print("  ✅ Master password zmienione. Zapamiętaj je — stare przestaje działać.\n")
+
+
 def cmd_import(args) -> None:
     """Importuj z plaintext passwords.txt (migracja)."""
     src = Path(args.file)
@@ -401,6 +422,9 @@ def main() -> None:
     p_rm = sub.add_parser("rm", help="Usuń wpis")
     p_rm.add_argument("label")
 
+    # pg passwd
+    sub.add_parser("passwd", help="Zmień master password")
+
     # pg import <plik>
     p_import = sub.add_parser("import", help="Importuj z plaintext passwords.txt")
     p_import.add_argument("file", nargs="?", default="passwords.txt")
@@ -422,6 +446,7 @@ def main() -> None:
     if   args.command == "get":    cmd_get(args)
     elif args.command == "ls":     cmd_ls(args)
     elif args.command == "rm":     cmd_rm(args)
+    elif args.command == "passwd": cmd_passwd(args)
     elif args.command == "import": cmd_import(args)
     elif args.command == "export": cmd_export(args)
     else:
