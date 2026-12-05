@@ -25,14 +25,14 @@ These points are as stated by the project:
 - Passwords stored in an encrypted vault (`vault.enc`)
 - AES-256-GCM + Argon2id (64 MB RAM, 3 iterations)
 - Master password never enters terminal history
-- Vault can be kept in a private GitHub repo — without the master password it's useless
+- Vault can be kept in a private GitHub repo - without the master password it's useless
 
 ## Tech stack
 
 - Python 3.8+ (single file: `passgen.py`)
 - `cryptography`
-- `argon2-cffi` (optional — fallback to PBKDF2)
-- `pyperclip` (optional — for `-c`)
+- `argon2-cffi` (optional - fallback to PBKDF2)
+- `pyperclip` (optional - for `-c`)
 
 ## Getting started
 
@@ -79,4 +79,4 @@ Active
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT - see [LICENSE](LICENSE).
