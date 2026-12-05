@@ -1,9 +1,9 @@
-"""Uprawnienia pliku vaulta, zachowanie git_push bez repozytorium i pełny obieg komend."""
+"""Zapis vaulta, git_push z repozytorium (z podmienionym subprocess) i pełny obieg komend.
+
+Uprawnienia 0600 oraz brak gita bez repozytorium testuje test_vault_extras.py."""
 
 import argparse
-import stat
 import subprocess
-import sys
 
 import pytest
 
@@ -17,13 +17,7 @@ def vault_path(tmp_path, monkeypatch):
     return path
 
 
-# ── uprawnienia pliku ───────────────────────────────────────────────────────
-@pytest.mark.skipif(sys.platform == "win32", reason="tryby POSIX nie mają odpowiednika w NTFS")
-def test_saved_vault_is_readable_only_by_owner(vault_path):
-    passgen.save_vault({"a": {"password": "x", "ts": "t", "history": []}}, "master")
-    assert stat.S_IMODE(vault_path.stat().st_mode) == 0o600
-
-
+# ── zapis vaulta ────────────────────────────────────────────────────────────
 def test_save_vault_creates_missing_parent_directory(vault_path):
     assert not vault_path.parent.exists()
     passgen.save_vault({}, "master")
@@ -31,16 +25,6 @@ def test_save_vault_creates_missing_parent_directory(vault_path):
 
 
 # ── git_push ────────────────────────────────────────────────────────────────
-def test_git_push_does_nothing_without_a_repository(vault_path, monkeypatch):
-    vault_path.parent.mkdir(parents=True)
-
-    def boom(*args, **kwargs):
-        raise AssertionError(f"git nie powinien być uruchamiany: {args}")
-
-    monkeypatch.setattr(subprocess, "run", boom)
-    passgen.git_push("anything")  # bez .git w katalogu vaulta: cicho wraca
-
-
 def test_git_push_only_checks_status_when_nothing_changed(vault_path, monkeypatch):
     (vault_path.parent / ".git").mkdir(parents=True)
     calls = []
