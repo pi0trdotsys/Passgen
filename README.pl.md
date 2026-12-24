@@ -139,7 +139,7 @@ Testy obejmują polecenia, szyfrowanie, przerwany zapis i brak opcjonalnych bibl
 
 Aktywny. Znane ograniczenia:
 
-- Komunikaty w terminalu są tylko po polsku.
+- Komunikaty są po polsku w polskim systemie, a w każdym innym po angielsku. Język wymusisz przez `PASSGEN_LANG=pl` albo `PASSGEN_LANG=en`.
 - Nowe hasło jest pokazywane na ekranie otwartym tekstem.
 - Nie ma polecenia, które pokazuje starsze hasła wpisu; `pg ls` podaje tylko, ile ich jest.
 
