@@ -20,7 +20,7 @@ Passgen makes strong passwords and keeps them in an encrypted vault on your comp
 
 | New password, then reading it back | List of entries (sample data) |
 |:---:|:---:|
-| <img src="docs/screenshots/generate.png" width="420" alt="Terminal: the command pg --label github -l 24 creates a 24-character password and saves it in the vault, then pg get github shows it again"> | <img src="docs/screenshots/list.png" width="420" alt="Terminal: pg ls shows a table with the name, date and number of versions of seven sample entries"> |
+| <img src="docs/screenshots/en/generate.png" width="420" alt="Terminal: the command pg --label github -l 24 creates a 24-character password and saves it in the vault, then pg get github shows it again"> | <img src="docs/screenshots/en/list.png" width="420" alt="Terminal: pg ls shows a table with the name, date and number of versions of seven sample entries"> |
 
 ## Features
 
@@ -139,7 +139,7 @@ The tests cover the commands, encryption, interrupted saves and missing optional
 
 Active. Known limitations:
 
-- The messages in the terminal are in Polish only.
+- The messages are in Polish on a Polish system and in English on any other. `PASSGEN_LANG=pl` or `PASSGEN_LANG=en` overrides it.
 - A new password is shown on the screen in plain text.
 - There is no command that shows older passwords of an entry; `pg ls` shows only how many there are.
 
