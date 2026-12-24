@@ -17,6 +17,7 @@ Terminal password manager with AES-256-GCM encryption and Argon2id key derivatio
 - Lists labels, deletes entries, changes the master password.
 - Imports from a plaintext file and exports to plaintext (the README warns: careful).
 - The vault (`vault.enc`) is automatically committed and pushed after every change when it lives in a git repository.
+- An interrupted save cannot damage the vault, and the previous version is kept next to it as `vault.enc.bak`.
 
 ## Security
 
@@ -31,7 +32,7 @@ These points are as stated by the project:
 
 - Python 3.8+ (single file: `passgen.py`)
 - `cryptography`
-- `argon2-cffi` (optional - fallback to PBKDF2)
+- `argon2-cffi` (optional - fallback to PBKDF2; such a vault still opens after you install it, and the next save switches to Argon2id)
 - `pyperclip` (optional - for `-c`)
 
 ## Getting started
@@ -66,12 +67,23 @@ pg export                 # export to plaintext (careful)
 ### Vault in Git
 
 The vault (`vault.enc`) is automatically committed and pushed after every change.
+If any git step fails, `pg` says which one and why; the change is still saved on your computer.
 
 ```bash
 # Setup on a new device
 git clone git@github.com:USER/passgen-vault.git ~/.config/passgen
 cp passgen.py ~/.config/passgen/passgen.py
 ```
+
+### Restoring the previous version
+
+Every save keeps the previous vault in `vault.enc.bak` (readable only by you, not committed to git):
+
+```bash
+cp ~/.config/passgen/vault.enc.bak ~/.config/passgen/vault.enc
+```
+
+After `pg passwd` the backup opens only with the new master password.
 
 ## Project status
 
