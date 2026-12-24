@@ -1,83 +1,105 @@
+<div align="center">
+
 # Passgen
 
-**Terminal password manager with AES-256-GCM and Argon2id · Terminalowy menedżer haseł z AES-256-GCM i Argon2id**
+**A password generator and manager for the terminal: one encrypted file, one master password, no account.**
 
 🇬🇧 English · [🇵🇱 Polski](README.pl.md)
 
+[![CI](https://github.com/pi0trdotsys/Passgen/actions/workflows/ci.yml/badge.svg)](https://github.com/pi0trdotsys/Passgen/actions/workflows/ci.yml)
+![Python 3.8+](https://img.shields.io/badge/Python-3.8%2B-3776AB?logo=python&logoColor=white)
 [![License](https://img.shields.io/github/license/pi0trdotsys/Passgen)](LICENSE)
-![Python](https://img.shields.io/badge/language-Python-3776AB)
 
-Terminal password manager with AES-256-GCM encryption and Argon2id key derivation.
+[Report a problem](https://github.com/pi0trdotsys/Passgen/issues)
+
+</div>
+
+Passgen makes strong passwords and keeps them in an encrypted vault on your computer. You type `pg`, give the password a name, and later get it back with `pg get`. If you want the same passwords on several computers, the vault can live in your own private Git repository. The whole program is one Python file, so it is easy to read before you trust it.
+
+## Screenshots
+
+| New password, then reading it back | List of entries (sample data) |
+|:---:|:---:|
+| <img src="docs/screenshots/generate.png" width="420" alt="Terminal: the command pg --label github -l 24 creates a 24-character password and saves it in the vault, then pg get github shows it again"> | <img src="docs/screenshots/list.png" width="420" alt="Terminal: pg ls shows a table with the name, date and number of versions of seven sample entries"> |
 
 ## Features
 
-- Generates passwords (length, count, label, optional no special characters).
-- Stores passwords in an encrypted vault (`vault.enc`).
-- Retrieves entries (`pg get`), optionally copying to the clipboard (`-c`).
-- Lists labels, deletes entries, changes the master password.
-- Imports from a plaintext file and exports to plaintext (the README warns: careful).
-- The vault (`vault.enc`) is automatically committed and pushed after every change when it lives in a git repository.
-- An interrupted save cannot damage the vault, and the previous version is kept next to it as `vault.enc.bak`.
-
-## Security
-
-These points are as stated by the project:
-
-- Passwords stored in an encrypted vault (`vault.enc`)
-- AES-256-GCM + Argon2id (64 MB RAM, 3 iterations)
-- Master password never enters terminal history
-- Vault can be kept in a private GitHub repo - without the master password it's useless
-
-## Tech stack
-
-- Python 3.8+ (single file: `passgen.py`)
-- `cryptography`
-- `argon2-cffi` (optional - fallback to PBKDF2; such a vault still opens after you install it, and the next save switches to Argon2id)
-- `pyperclip` (optional - for `-c`)
+- **Strong passwords:** 16 characters by default. You choose the length, how many to make, and whether to leave out capital letters, digits or special characters.
+- **Encrypted vault:** all passwords are in one file, `vault.enc`, which opens only with your master password.
+- **Quick access:** `pg get github` shows a password and `-c` also copies it to the clipboard. Part of the name is enough.
+- **Old passwords stay:** when you generate a new password under the same name, the previous one is kept in the vault.
+- **Sync through Git:** if the vault is in a Git repository, every change is committed and pushed automatically.
+- **Safe saving:** an interrupted save cannot damage the vault, and the previous version stays next to it as `vault.enc.bak`.
+- **Import and export:** you can move your passwords from a text file and back. Be careful: the exported file is not encrypted.
 
 ## Getting started
 
+### Install
+
+You need Python 3.8 or newer.
+
 ```bash
+git clone https://github.com/pi0trdotsys/Passgen.git
+cd Passgen
 pip install cryptography argon2-cffi pyperclip
+mkdir -p ~/.config/passgen
+cp passgen.py ~/.config/passgen/passgen.py
 ```
 
-Add alias to `~/.zshrc`:
+Add the short command `pg` (this example is for zsh; for bash use `~/.bashrc`):
 
 ```bash
 echo 'alias pg="python3 ~/.config/passgen/passgen.py"' >> ~/.zshrc
 source ~/.zshrc
 ```
 
-### Usage
+Then type `pg`. The first time, you choose your master password. Remember it well: without it the vault cannot be opened.
+
+### Update
+
+In the folder with the downloaded repository:
 
 ```bash
-pg                        # generate password (interactive)
-pg --label github         # generate with label
-pg -l 32 -n 3             # 3 passwords, 32 characters each
-pg --no-special           # no special characters
-pg get github             # retrieve password
-pg get github -c          # copy to clipboard
-pg ls                     # list labels
-pg rm github              # delete entry
-pg passwd                 # change master password
-pg import passwords.txt   # migrate from plaintext
-pg export                 # export to plaintext (careful)
+git pull
+cp passgen.py ~/.config/passgen/passgen.py
 ```
+
+## Usage
+
+```bash
+pg                        # generate a password and ask for its name
+pg --label github         # generate a password named github
+pg -l 32 -n 3             # 3 passwords, 32 characters each
+pg --no-special           # no special characters (also: --no-upper, --no-digits)
+pg get github             # show a password
+pg get github -c          # show it and copy it to the clipboard
+pg ls                     # list the names
+pg rm github              # delete an entry
+pg passwd                 # change the master password
+pg import passwords.txt   # add passwords from a text file
+pg export                 # save everything to an unencrypted text file (careful)
+```
+
+The file for `pg import` has one password per line, in the same format that `pg export` writes:
+
+```
+[2026-05-29 14:04:47]  github:  password
+```
+
+If a name is already in the vault, its password stays and the imported one goes to the history of that entry. Delete both text files when you no longer need them.
 
 ### Vault in Git
 
-The vault (`vault.enc`) is automatically committed and pushed after every change.
-If any git step fails, `pg` says which one and why; the change is still saved on your computer.
+If `~/.config/passgen` is a Git repository, Passgen commits and pushes `vault.enc` after every change. If a Git step fails, `pg` says which one and why, and the change is still saved on your computer. To use the same vault on a new computer:
 
 ```bash
-# Setup on a new device
 git clone git@github.com:USER/passgen-vault.git ~/.config/passgen
 cp passgen.py ~/.config/passgen/passgen.py
 ```
 
 ### Restoring the previous version
 
-Every save keeps the previous vault in `vault.enc.bak` (readable only by you, not committed to git):
+Every save keeps the previous vault in `vault.enc.bak`. Only you can read this file and it is not added to Git.
 
 ```bash
 cp ~/.config/passgen/vault.enc.bak ~/.config/passgen/vault.enc
@@ -85,10 +107,42 @@ cp ~/.config/passgen/vault.enc.bak ~/.config/passgen/vault.enc
 
 After `pg passwd` the backup opens only with the new master password.
 
+## Security
+
+- The vault is encrypted with AES-256-GCM. The key comes from your master password through Argon2id (64 MB of memory, 3 iterations).
+- Without `argon2-cffi` Passgen uses the weaker PBKDF2. Such a vault still opens after you install the library, and the next save switches it to Argon2id.
+- You type the master password at a hidden prompt, so it never gets into the terminal history.
+- You can keep the vault in a private GitHub repository: without the master password it is useless. Older versions in the Git history still open with the master password they were saved with, also after `pg passwd`.
+- These points describe how the code works. They are not the result of an outside audit.
+
+## Privacy
+
+Passgen has no account, server or statistics. It uses the network only for `git push` to your own repository, if you set one up.
+
+## Tech stack
+
+- Python 3.8+, one file: `passgen.py`
+- `cryptography` (encryption)
+- `argon2-cffi` (optional, the stronger way to make the key)
+- `pyperclip` (optional, for copying with `-c`)
+
+## Development
+
+```bash
+pip install cryptography argon2-cffi pytest
+pytest -q
+```
+
+The tests cover the commands, encryption, interrupted saves and missing optional libraries. GitHub Actions runs them on every pull request.
+
 ## Project status
 
-Active
+Active. Known limitations:
+
+- The messages in the terminal are in Polish only.
+- A new password is shown on the screen in plain text.
+- There is no command that shows older passwords of an entry; `pg ls` shows only how many there are.
 
 ## License
 
-MIT - see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).
