@@ -21,10 +21,13 @@ Wymagania:
 import secrets
 import string
 import argparse
+import contextlib
+import hashlib
 import os
 import sys
 import json
 import getpass
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -41,7 +44,6 @@ try:
     HAS_ARGON2 = True
 except ImportError:
     HAS_ARGON2 = False
-    import hashlib
 
 try:
     import pyperclip
@@ -53,6 +55,7 @@ except ImportError:
 VAULT_PATH = Path.home() / ".config" / "passgen" / "vault.enc"
 SALT_SIZE  = 32
 NONCE_SIZE = 12
+TAG_SIZE   = 16  # znacznik AES-GCM na końcu pliku
 KEY_SIZE   = 32  # 256 bit
 
 # ── Klucz z master password ─────────────────────────────────────────────────
@@ -68,9 +71,11 @@ def derive_key(password: str, salt: bytes) -> bytes:
             hash_len=KEY_SIZE,
             type=Type.ID,
         )
-    else:
-        # Fallback: PBKDF2 (słabszy, ale lepszy niż nic)
-        return hashlib.pbkdf2_hmac("sha256", pwd_bytes, salt, 600_000, KEY_SIZE)
+    return derive_key_pbkdf2(password, salt)
+
+def derive_key_pbkdf2(password: str, salt: bytes) -> bytes:
+    # Fallback: PBKDF2 (słabszy, ale lepszy niż nic)
+    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 600_000, KEY_SIZE)
 
 def _kdf_info() -> str:
     return "Argon2id" if HAS_ARGON2 else "PBKDF2-SHA256 (zainstaluj argon2-cffi dla lepszego bezpieczeństwa)"
@@ -89,14 +94,22 @@ def decrypt_vault(raw: bytes, password: str) -> dict:
     salt       = raw[:SALT_SIZE]
     nonce      = raw[SALT_SIZE:SALT_SIZE + NONCE_SIZE]
     ciphertext = raw[SALT_SIZE + NONCE_SIZE:]
-    key = derive_key(password, salt)
-    aesgcm = AESGCM(key)
-    try:
-        plaintext = aesgcm.decrypt(nonce, ciphertext, None)
-    except InvalidTag:
-        print("❌  Błędne master password lub uszkodzony vault.")
-        sys.exit(1)
-    return json.loads(plaintext.decode("utf-8"))
+    # Plik nie mówi, czym wyliczono klucz: vault zapisany bez argon2-cffi ma klucz z PBKDF2
+    methods = [derive_key, derive_key_pbkdf2] if HAS_ARGON2 else [derive_key]
+    if len(ciphertext) < TAG_SIZE:
+        methods = []  # plik ucięty, żadne hasło go nie otworzy
+    for derive in methods:
+        try:
+            plaintext = AESGCM(derive(password, salt)).decrypt(nonce, ciphertext, None)
+        except InvalidTag:
+            continue
+        return json.loads(plaintext.decode("utf-8"))
+    print("❌  Błędne master password lub uszkodzony vault.")
+    if not HAS_ARGON2:
+        print("    Jeśli hasło jest dobre, vault mógł powstać z Argon2id: pip install argon2-cffi")
+    if backup_path().exists():
+        print(f"    Poprzednia wersja vaulta: {backup_path()}")
+    sys.exit(1)
 
 # ── Vault I/O ────────────────────────────────────────────────────────────────
 def load_vault(password: str) -> dict:
@@ -105,10 +118,42 @@ def load_vault(password: str) -> dict:
     raw = VAULT_PATH.read_bytes()
     return decrypt_vault(raw, password)
 
+def backup_path() -> Path:
+    """Kopia poprzedniej wersji, obok prawdziwego pliku (VAULT_PATH może być dowiązaniem)."""
+    real = Path(os.path.realpath(VAULT_PATH))
+    return real.with_name(real.name + ".bak")
+
+def _write_private(path: Path, content: bytes) -> None:
+    """Podmień plik w całości albo wcale. Prawa 0600 ma od początku, bo tak tworzy go mkstemp."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:  # także Ctrl+C
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    with contextlib.suppress(OSError):  # utrwal też samą podmianę; gdzie się nie da (Windows), plik i tak już jest nowy
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+
 def save_vault(data: dict, password: str) -> None:
-    VAULT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    VAULT_PATH.write_bytes(encrypt_vault(data, password))
-    VAULT_PATH.chmod(0o600)
+    real = Path(os.path.realpath(VAULT_PATH))
+    content = encrypt_vault(data, password)
+    try:
+        real.parent.mkdir(parents=True, exist_ok=True)
+        if real.exists():
+            _write_private(backup_path(), real.read_bytes())
+        _write_private(real, content)
+    except OSError as e:
+        print(f"❌  Nie zapisano vault: {e}")
+        print("    Zmiany przepadły, poprzednia wersja jest nienaruszona.")
+        sys.exit(1)
 
 def get_master_password(confirm: bool = False, label: str = "Master password") -> str:
     pwd = getpass.getpass(f"🔑  {label}: ")
@@ -132,23 +177,31 @@ def git_push(label: str = "update") -> None:
     if not (repo / ".git").exists():
         return  # repo nie skonfigurowane — cicho pomiń
 
-    def run(cmd):
-        return subprocess.run(cmd, cwd=repo, capture_output=True, text=True)
+    def run(*args):
+        try:
+            return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True)
+        except OSError as e:  # np. brak gita
+            return subprocess.CompletedProcess("git", 127, stdout="", stderr=str(e))
 
-    # Sprawdź czy jest cokolwiek do commitowania
-    status = run(["git", "status", "--porcelain"])
-    if not status.stdout.strip():
-        return  # nic się nie zmieniło
-
-    run(["git", "add", "vault.enc"])
-    run(["git", "commit", "-m", f"vault: {label}"])
-    result = run(["git", "push"])
-
-    if result.returncode == 0:
-        print("  ☁️   Zsynchronizowano z GitHub.")
-    else:
+    def failed(result, step: str) -> bool:
+        if result.returncode == 0:
+            return False
         # Nie przerywaj działania — vault już zapisany lokalnie
-        print(f"  ⚠️   Git push nieudany: {result.stderr.strip()}")
+        reason = result.stderr.strip() or result.stdout.strip() or f"kod {result.returncode}"
+        print(f"  ⚠️   Git {step} nieudany: {reason}")
+        print("       Vault jest zapisany na tym komputerze, ale nie na GitHubie.")
+        return True
+
+    # Sprawdź czy jest cokolwiek do commitowania (vault.enc.bak zostaje poza repozytorium)
+    status = run("status", "--porcelain", "--", "vault.enc")
+    if failed(status, "status") or not status.stdout.strip():
+        return
+
+    if (failed(run("add", "vault.enc"), "add")
+            or failed(run("commit", "-m", f"vault: {label}"), "commit")
+            or failed(run("push"), "push")):
+        return
+    print("  ☁️   Zsynchronizowano z GitHub.")
 
 # ── Generator haseł ──────────────────────────────────────────────────────────
 def generate_password(length: int, use_upper: bool, use_digits: bool, use_special: bool) -> str:
@@ -317,6 +370,10 @@ def cmd_passwd(args) -> None:
         sys.exit(1)
 
     save_vault(vault, new_master)
+    try:  # kopia poprzedniej wersji też ma przestać działać ze starym hasłem
+        _write_private(backup_path(), VAULT_PATH.read_bytes())
+    except OSError as e:
+        print(f"  ⚠️  Stare hasło nadal otwiera kopię {backup_path()} (nie udało się jej podmienić: {e})")
     git_push("change master password")
     print("  ✅ Master password zmienione. Zapamiętaj je — stare przestaje działać.\n")
 

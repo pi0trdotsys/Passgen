@@ -35,7 +35,7 @@ def test_git_push_only_checks_status_when_nothing_changed(vault_path, monkeypatc
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     passgen.git_push("noop")
-    assert calls == [["git", "status", "--porcelain"]]
+    assert calls == [["git", "status", "--porcelain", "--", "vault.enc"]]
 
 
 def test_git_push_commits_and_pushes_changes(vault_path, monkeypatch, capsys):

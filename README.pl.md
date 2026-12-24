@@ -17,6 +17,7 @@ Terminalowy generator i menedżer haseł z szyfrowaniem AES-256-GCM.
 - Wyświetla etykiety, usuwa wpisy, zmienia master password.
 - Import z pliku plaintext i eksport do plaintext (README ostrzega: ostrożnie).
 - Vault (`vault.enc`) jest automatycznie commitowany i pushowany po każdej zmianie, gdy leży w repozytorium git.
+- Przerwany zapis nie uszkodzi vaulta, a poprzednia wersja zostaje obok jako `vault.enc.bak`.
 
 ## Bezpieczeństwo
 
@@ -31,7 +32,7 @@ Punkty poniżej pochodzą z opisu projektu:
 
 - Python 3.8+ (jeden plik: `passgen.py`)
 - `cryptography`
-- `argon2-cffi` (opcjonalnie - fallback na PBKDF2)
+- `argon2-cffi` (opcjonalnie - fallback na PBKDF2; taki vault otworzy się też po doinstalowaniu, a następny zapis przejdzie na Argon2id)
 - `pyperclip` (opcjonalnie - dla `-c`)
 
 ## Szybki start
@@ -66,12 +67,23 @@ pg export                 # eksport do plaintext (ostrożnie)
 ### Vault w Git
 
 Vault (`vault.enc`) jest automatycznie commitowany i pushowany po każdej zmianie.
+Gdy któryś krok gita się nie uda, `pg` napisze który i dlaczego; zmiana i tak jest zapisana na komputerze.
 
 ```bash
 # Setup na nowym urządzeniu
 git clone git@github.com:USER/passgen-vault.git ~/.config/passgen
 cp passgen.py ~/.config/passgen/passgen.py
 ```
+
+### Przywracanie poprzedniej wersji
+
+Każdy zapis zostawia poprzedni vault w `vault.enc.bak` (tylko dla Ciebie, nie trafia do gita):
+
+```bash
+cp ~/.config/passgen/vault.enc.bak ~/.config/passgen/vault.enc
+```
+
+Po `pg passwd` kopia otwiera się tylko nowym master password.
 
 ## Status projektu
 
