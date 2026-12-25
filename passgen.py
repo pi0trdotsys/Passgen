@@ -27,17 +27,39 @@ import hashlib
 import os
 import sys
 import json
+import locale
 import getpass
 import tempfile
 from datetime import datetime
 from pathlib import Path
+
+# ── Język ────────────────────────────────────────────────────────────────────
+def system_language() -> str:
+    """Polski w polskim systemie, w każdym innym angielski. PASSGEN_LANG=pl albo en ma pierwszeństwo."""
+    for name in ("PASSGEN_LANG", "LC_ALL", "LC_MESSAGES", "LANG"):
+        if os.environ.get(name):
+            return "pl" if os.environ[name].lower().startswith("pl") else "en"
+    return "pl" if (locale.getlocale()[0] or "").lower().startswith(("pl", "polish")) else "en"
+
+
+LANGUAGE = system_language()
+
+
+def tr(pl: str, en: str) -> str:
+    """Tekst dla użytkownika w obu językach."""
+    return pl if LANGUAGE == "pl" else en
+
+
+def entries_en(n: int) -> str:
+    return "1 entry" if n == 1 else f"{n} entries"
+
 
 # ── Opcjonalne zależności ────────────────────────────────────────────────────
 try:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     from cryptography.exceptions import InvalidTag
 except ImportError:
-    print("Brak biblioteki 'cryptography'. Zainstaluj: pip install cryptography")
+    print(tr("Brak biblioteki 'cryptography'. Zainstaluj: pip install cryptography", "The 'cryptography' library is missing. Install it: pip install cryptography"))
     sys.exit(1)
 
 try:
@@ -79,7 +101,7 @@ def derive_key_pbkdf2(password: str, salt: bytes) -> bytes:
     return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 600_000, KEY_SIZE)
 
 def _kdf_info() -> str:
-    return "Argon2id" if HAS_ARGON2 else "PBKDF2-SHA256 (zainstaluj argon2-cffi dla lepszego bezpieczeństwa)"
+    return "Argon2id" if HAS_ARGON2 else tr("PBKDF2-SHA256 (zainstaluj argon2-cffi dla lepszego bezpieczeństwa)", "PBKDF2-SHA256 (install argon2-cffi for better security)")
 
 # ── Szyfrowanie / deszyfrowanie ──────────────────────────────────────────────
 def encrypt_vault(data: dict, password: str) -> bytes:
@@ -105,11 +127,11 @@ def decrypt_vault(raw: bytes, password: str) -> dict:
         except InvalidTag:
             continue
         return json.loads(plaintext.decode("utf-8"))
-    print("❌  Błędne master password lub uszkodzony vault.")
+    print(tr("❌  Błędne master password lub uszkodzony vault.", "❌  Wrong master password or damaged vault."))
     if not HAS_ARGON2:
-        print("    Jeśli hasło jest dobre, vault mógł powstać z Argon2id: pip install argon2-cffi")
+        print(tr("    Jeśli hasło jest dobre, vault mógł powstać z Argon2id: pip install argon2-cffi", "    If the password is right, the vault may need Argon2id: pip install argon2-cffi"))
     if backup_path().exists():
-        print(f"    Poprzednia wersja vaulta: {backup_path()}")
+        print(tr(f"    Poprzednia wersja vaulta: {backup_path()}", f"    Previous version of the vault: {backup_path()}"))
     sys.exit(1)
 
 # ── Vault I/O ────────────────────────────────────────────────────────────────
@@ -152,19 +174,19 @@ def save_vault(data: dict, password: str) -> None:
             _write_private(backup_path(), real.read_bytes())
         _write_private(real, content)
     except OSError as e:
-        print(f"❌  Nie zapisano vault: {e}")
-        print("    Zmiany przepadły, poprzednia wersja jest nienaruszona.")
+        print(tr(f"❌  Nie zapisano vault: {e}", f"❌  The vault was not saved: {e}"))
+        print(tr("    Zmiany przepadły, poprzednia wersja jest nienaruszona.", "    The changes are lost, the previous version is intact."))
         sys.exit(1)
 
 def get_master_password(confirm: bool = False, label: str = "Master password") -> str:
     pwd = getpass.getpass(f"🔑  {label}: ")
     if not pwd:
-        print("❌  Master password nie może być pusty.")
+        print(tr("❌  Master password nie może być pusty.", "❌  The master password cannot be empty."))
         sys.exit(1)
     if confirm:
-        pwd2 = getpass.getpass(f"🔑  Potwierdź {label.lower()}: ")
+        pwd2 = getpass.getpass(tr(f"🔑  Potwierdź {label.lower()}: ", f"🔑  Confirm {label.lower()}: "))
         if pwd != pwd2:
-            print("❌  Hasła nie pasują.")
+            print(tr("❌  Hasła nie pasują.", "❌  The passwords do not match."))
             sys.exit(1)
     return pwd
 
@@ -188,9 +210,9 @@ def git_push(label: str = "update") -> None:
         if result.returncode == 0:
             return False
         # Nie przerywaj działania — vault już zapisany lokalnie
-        reason = result.stderr.strip() or result.stdout.strip() or f"kod {result.returncode}"
-        print(f"  ⚠️   Git {step} nieudany: {reason}")
-        print("       Vault jest zapisany na tym komputerze, ale nie na GitHubie.")
+        reason = result.stderr.strip() or result.stdout.strip() or tr(f"kod {result.returncode}", f"code {result.returncode}")
+        print(tr(f"  ⚠️   Git {step} nieudany: {reason}", f"  ⚠️   Git {step} failed: {reason}"))
+        print(tr("       Vault jest zapisany na tym komputerze, ale nie na GitHubie.", "       The vault is saved on this computer, but not on GitHub."))
         return True
 
     # Sprawdź czy jest cokolwiek do commitowania (vault.enc.bak zostaje poza repozytorium)
@@ -202,7 +224,7 @@ def git_push(label: str = "update") -> None:
             or failed(run("commit", "-m", f"vault: {label}"), "commit")
             or failed(run("push"), "push")):
         return
-    print("  ☁️   Zsynchronizowano z GitHub.")
+    print(tr("  ☁️   Zsynchronizowano z GitHub.", "  ☁️   Synced with GitHub."))
 
 # ── Have I Been Pwned ────────────────────────────────────────────────────────
 def leak_count(password: str) -> int:
@@ -256,9 +278,9 @@ def cmd_generate(args) -> None:
     use_digits  = not args.no_digits
     use_special = not args.no_special
 
-    print(f"\n🔐 Generator haseł  [{_kdf_info()}]")
-    print(f"   Długość: {args.length}  |  Liczba: {args.count}")
-    print(f"   Opcje: {'ABCD ' if use_upper else ''}{'0-9 ' if use_digits else ''}{'!@# ' if use_special else ''}")
+    print(tr(f"\n🔐 Generator haseł  [{_kdf_info()}]", f"\n🔐 Password generator  [{_kdf_info()}]"))
+    print(tr(f"   Długość: {args.length}  |  Liczba: {args.count}", f"   Length: {args.length}  |  Count: {args.count}"))
+    print(tr("   Opcje: ", "   Options: ") + f"{'ABCD ' if use_upper else ''}{'0-9 ' if use_digits else ''}{'!@# ' if use_special else ''}")
     print("─" * 60)
 
     passwords = {}
@@ -268,9 +290,9 @@ def cmd_generate(args) -> None:
         if args.label:
             label = args.label if args.count == 1 else f"{args.label}_{i+1}"
         else:
-            prompt = f"\n  🏷️  Etykieta dla hasła {i+1}/{args.count} (Enter = pomiń): "
+            prompt = tr(f"\n  🏷️  Etykieta dla hasła {i+1}/{args.count} (Enter = pomiń): ", f"\n  🏷️  Label for password {i+1}/{args.count} (Enter = skip): ")
             raw    = input(prompt).strip()
-            label  = raw if raw else f"haslo_{i+1}"
+            label  = raw if raw else tr(f"haslo_{i+1}", f"password_{i+1}")
 
         print(f"  ✅ {label}: \033[1;32m{password}\033[0m")
         passwords[label] = password
@@ -291,15 +313,18 @@ def cmd_generate(args) -> None:
             vault[label] = {"password": password, "ts": timestamp, "history": []}
 
     save_vault(vault, master)
-    print(f"  💾 Zapisano do vault: {VAULT_PATH}")
+    print(tr(f"  💾 Zapisano do vault: {VAULT_PATH}", f"  💾 Saved to the vault: {VAULT_PATH}"))
     git_push(f"add: {', '.join(passwords.keys())}")
-    print(f"✔  Gotowe! Wygenerowano {args.count} hasło/haseł.\n")
+    print(tr(
+        f"✔  Gotowe! Wygenerowano {args.count} hasło/haseł.\n",
+        f"✔  Done! {args.count} {'password' if args.count == 1 else 'passwords'} generated.\n",
+    ))
 
 
 def cmd_get(args) -> None:
     """Pobierz hasło z vault."""
     if not vault_exists():
-        print("❌  Vault nie istnieje. Wygeneruj najpierw jakieś hasło.")
+        print(tr("❌  Vault nie istnieje. Wygeneruj najpierw jakieś hasło.", "❌  There is no vault. Generate a password first."))
         sys.exit(1)
 
     master = get_master_password()
@@ -310,13 +335,13 @@ def cmd_get(args) -> None:
         # Fuzzy search
         matches = [k for k in vault if label.lower() in k.lower()]
         if not matches:
-            print(f"❌  Brak etykiety '{label}' w vault.")
+            print(tr(f"❌  Brak etykiety '{label}' w vault.", f"❌  No label '{label}' in the vault."))
             sys.exit(1)
         if len(matches) == 1:
             label = matches[0]
-            print(f"  ℹ️  Znaleziono: {label}")
+            print(tr(f"  ℹ️  Znaleziono: {label}", f"  ℹ️  Found: {label}"))
         else:
-            print(f"  Dopasowania dla '{label}':")
+            print(tr(f"  Dopasowania dla '{label}':", f"  Matches for '{label}':"))
             for m in matches:
                 print(f"    • {m}")
             sys.exit(0)
@@ -331,78 +356,78 @@ def cmd_get(args) -> None:
     if args.copy:
         if HAS_CLIPBOARD:
             pyperclip.copy(password)
-            print("  📋  Skopiowano do schowka.\n")
+            print(tr("  📋  Skopiowano do schowka.\n", "  📋  Copied to the clipboard.\n"))
         else:
-            print("  ⚠️   Zainstaluj pyperclip aby używać -c: pip install pyperclip\n")
+            print(tr("  ⚠️   Zainstaluj pyperclip aby używać -c: pip install pyperclip\n", "  ⚠️   Install pyperclip to use -c: pip install pyperclip\n"))
 
 
 def cmd_ls(args) -> None:
     """Wylistuj etykiety."""
     if not vault_exists():
-        print("Vault jest pusty.")
+        print(tr("Vault jest pusty.", "The vault is empty."))
         return
 
     master = get_master_password()
     vault  = load_vault(master)
 
     if not vault:
-        print("Vault jest pusty.")
+        print(tr("Vault jest pusty.", "The vault is empty."))
         return
 
-    print(f"\n{'Etykieta':<30}  {'Data dodania':<20}  {'Wersji'}")
+    print(f"\n{tr('Etykieta', 'Label'):<30}  {tr('Data dodania', 'Added'):<20}  {tr('Wersji', 'Versions')}")
     print("─" * 60)
     for label, entry in sorted(vault.items()):
         versions = len(entry.get("history", [])) + 1
         print(f"  {label:<28}  {entry['ts']:<20}  {versions}")
-    print(f"\n  Łącznie: {len(vault)} wpisów  |  vault: {VAULT_PATH}\n")
+    print(tr(f"\n  Łącznie: {len(vault)} wpisów  |  vault: {VAULT_PATH}\n", f"\n  Total: {entries_en(len(vault))}  |  vault: {VAULT_PATH}\n"))
 
 
 def cmd_rm(args) -> None:
     """Usuń wpis z vault."""
     if not vault_exists():
-        print("❌  Vault nie istnieje.")
+        print(tr("❌  Vault nie istnieje.", "❌  There is no vault."))
         sys.exit(1)
 
     master = get_master_password()
     vault  = load_vault(master)
 
     if args.label not in vault:
-        print(f"❌  Brak etykiety '{args.label}'.")
+        print(tr(f"❌  Brak etykiety '{args.label}'.", f"❌  No label '{args.label}'."))
         sys.exit(1)
 
-    confirm = input(f"  ⚠️  Usunąć '{args.label}'? [t/N]: ").strip().lower()
-    if confirm != "t":
-        print("  Anulowano.")
+    confirm = input(tr(f"  ⚠️  Usunąć '{args.label}'? [t/N]: ", f"  ⚠️  Delete '{args.label}'? [y/N]: ")).strip().lower()
+    if confirm not in ("t", "y"):
+        print(tr("  Anulowano.", "  Cancelled."))
         return
 
     del vault[args.label]
     save_vault(vault, master)
     git_push(f"rm: {args.label}")
-    print(f"  ✅ Usunięto '{args.label}'.")
+    print(tr(f"  ✅ Usunięto '{args.label}'.", f"  ✅ Deleted '{args.label}'."))
 
 
 def cmd_passwd(args) -> None:
     """Zmień master password — odszyfruj vault starym i zapisz ponownie nowym."""
     if not vault_exists():
-        print("❌  Vault nie istnieje.")
+        print(tr("❌  Vault nie istnieje.", "❌  There is no vault."))
         sys.exit(1)
 
-    print(f"\n🔑  Zmiana master password  [{_kdf_info()}]")
+    print(tr(f"\n🔑  Zmiana master password  [{_kdf_info()}]", f"\n🔑  Change of the master password  [{_kdf_info()}]"))
     old_master = get_master_password(label="Obecne master password")
     vault = load_vault(old_master)  # kończy z błędem, jeśli hasło złe
 
     new_master = get_master_password(confirm=True, label="Nowe master password")
     if new_master == old_master:
-        print("❌  Nowe master password musi się różnić od obecnego.")
+        print(tr("❌  Nowe master password musi się różnić od obecnego.", "❌  The new master password must differ from the current one."))
         sys.exit(1)
 
     save_vault(vault, new_master)
     try:  # kopia poprzedniej wersji też ma przestać działać ze starym hasłem
         _write_private(backup_path(), VAULT_PATH.read_bytes())
     except OSError as e:
-        print(f"  ⚠️  Stare hasło nadal otwiera kopię {backup_path()} (nie udało się jej podmienić: {e})")
+        print(tr(f"  ⚠️  Stare hasło nadal otwiera kopię {backup_path()} (nie udało się jej podmienić: {e})", f"  ⚠️  The old password still opens the copy {backup_path()} (it could not be replaced: {e})"))
     git_push("change master password")
-    print("  ✅ Master password zmienione. Zapamiętaj je — stare przestaje działać.\n")
+    print(tr("  ✅ Master password zmienione. Zapamiętaj je — stare przestaje działać.\n", "  ✅ Master password changed. Remember it: the old one no longer works.\n"))
 
 
 def cmd_leaks(args) -> None:
@@ -448,7 +473,7 @@ def cmd_import(args) -> None:
     """Importuj z plaintext passwords.txt (migracja)."""
     src = Path(args.file)
     if not src.exists():
-        print(f"❌  Plik '{src}' nie istnieje.")
+        print(tr(f"❌  Plik '{src}' nie istnieje.", f"❌  File '{src}' does not exist."))
         sys.exit(1)
 
     entries = []
@@ -469,15 +494,15 @@ def cmd_import(args) -> None:
                     "ts":       ts,
                 })
             except ValueError:
-                print(f"  ⚠️  Pominięto linię: {line}")
+                print(tr(f"  ⚠️  Pominięto linię: {line}", f"  ⚠️  Line skipped: {line}"))
 
-    print(f"  ℹ️  Znaleziono {len(entries)} wpisów w {src}")
+    print(tr(f"  ℹ️  Znaleziono {len(entries)} wpisów w {src}", f"  ℹ️  Found {entries_en(len(entries))} in {src}"))
     for e in entries:
         print(f"    • {e['label']:<25}  [{e['ts']}]")
 
-    confirm = input("\n  Importować do vault? [t/N]: ").strip().lower()
-    if confirm != "t":
-        print("  Anulowano.")
+    confirm = input(tr("\n  Importować do vault? [t/N]: ", "\n  Import into the vault? [y/N]: ")).strip().lower()
+    if confirm not in ("t", "y"):
+        print(tr("  Anulowano.", "  Cancelled."))
         return
 
     master = get_master_password(confirm=not vault_exists())
@@ -496,21 +521,21 @@ def cmd_import(args) -> None:
         imported += 1
 
     save_vault(vault, master)
-    git_push(f"import: {imported} wpisów")
-    print(f"\n  ✅ Zaimportowano {imported} wpisów.")
-    print(f"  ⚠️  Usuń teraz {src}: rm {src}\n")
+    git_push(tr(f"import: {imported} wpisów", f"import: {entries_en(imported)}"))
+    print(tr(f"\n  ✅ Zaimportowano {imported} wpisów.", f"\n  ✅ Imported {entries_en(imported)}."))
+    print(tr(f"  ⚠️  Usuń teraz {src}: rm {src}\n", f"  ⚠️  Now delete {src}: rm {src}\n"))
 
 
 def cmd_export(args) -> None:
     """Eksportuj do plaintext (do git diff / backup)."""
     if not vault_exists():
-        print("❌  Vault nie istnieje.")
+        print(tr("❌  Vault nie istnieje.", "❌  There is no vault."))
         sys.exit(1)
 
-    print("  ⚠️  Export zapisze hasła w PLAINTEXT. Używaj ostrożnie.")
-    confirm = input("  Kontynuować? [t/N]: ").strip().lower()
-    if confirm != "t":
-        print("  Anulowano.")
+    print(tr("  ⚠️  Export zapisze hasła w PLAINTEXT. Używaj ostrożnie.", "  ⚠️  The export writes the passwords in PLAIN TEXT. Be careful."))
+    confirm = input(tr("  Kontynuować? [t/N]: ", "  Continue? [y/N]: ")).strip().lower()
+    if confirm not in ("t", "y"):
+        print(tr("  Anulowano.", "  Cancelled."))
         return
 
     master = get_master_password()
@@ -521,43 +546,43 @@ def cmd_export(args) -> None:
         for label, entry in sorted(vault.items()):
             f.write(f"[{entry['ts']}]  {label + ':':<30}  {entry['password']}\n")
 
-    print(f"  ✅ Wyeksportowano {len(vault)} wpisów do {out}")
-    print(f"  ⚠️  Pamiętaj: rm {out}  po użyciu.\n")
+    print(tr(f"  ✅ Wyeksportowano {len(vault)} wpisów do {out}", f"  ✅ Exported {entries_en(len(vault))} to {out}"))
+    print(tr(f"  ⚠️  Pamiętaj: rm {out}  po użyciu.\n", f"  ⚠️  Remember: rm {out}  after use.\n"))
 
 
 # ── Main ─────────────────────────────────────────────────────────────────────
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="passgen — zaszyfrowany menedżer haseł",
+        description=tr("passgen — zaszyfrowany menedżer haseł", "passgen: an encrypted password manager"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     sub = parser.add_subparsers(dest="command")
 
     # pg get <label>
-    p_get = sub.add_parser("get", help="Pobierz hasło")
+    p_get = sub.add_parser("get", help=tr("Pobierz hasło", "Get a password"))
     p_get.add_argument("label")
-    p_get.add_argument("-c", "--copy", action="store_true", help="Kopiuj do schowka")
+    p_get.add_argument("-c", "--copy", action="store_true", help=tr("Kopiuj do schowka", "Copy to the clipboard"))
 
     # pg ls
-    sub.add_parser("ls", help="Lista etykiet")
+    sub.add_parser("ls", help=tr("Lista etykiet", "List the labels"))
 
     # pg rm <label>
-    p_rm = sub.add_parser("rm", help="Usuń wpis")
+    p_rm = sub.add_parser("rm", help=tr("Usuń wpis", "Delete an entry"))
     p_rm.add_argument("label")
 
     # pg passwd
-    sub.add_parser("passwd", help="Zmień master password")
+    sub.add_parser("passwd", help=tr("Zmień master password", "Change the master password"))
 
     # pg leaks [label]
     p_leaks = sub.add_parser("leaks", help="Sprawdź w Have I Been Pwned, czy hasła wyciekły (internet)")
     p_leaks.add_argument("label", nargs="?", help="Tylko ta etykieta (domyślnie wszystkie)")
 
     # pg import <plik>
-    p_import = sub.add_parser("import", help="Importuj z plaintext passwords.txt")
+    p_import = sub.add_parser("import", help=tr("Importuj z plaintext passwords.txt", "Import from a plain text passwords.txt"))
     p_import.add_argument("file", nargs="?", default="passwords.txt")
 
     # pg export
-    p_export = sub.add_parser("export", help="Eksportuj do plaintext")
+    p_export = sub.add_parser("export", help=tr("Eksportuj do plaintext", "Export to plain text"))
     p_export.add_argument("-o", "--output", default="passwords_export.txt")
 
     # pg (generate) — domyślna komenda + flagi
@@ -579,7 +604,7 @@ def main() -> None:
     elif args.command == "export": cmd_export(args)
     else:
         if args.length < 8:
-            print("⚠️  Minimalna długość to 8 znaków.")
+            print(tr("⚠️  Minimalna długość to 8 znaków.", "⚠️  The minimum length is 8 characters."))
             return
         cmd_generate(args)
 
