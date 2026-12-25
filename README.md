@@ -76,6 +76,7 @@ pg get github -c          # show it and copy it to the clipboard
 pg ls                     # list the names
 pg rm github              # delete an entry
 pg passwd                 # change the master password
+pg leaks                  # check with Have I Been Pwned whether passwords leaked (internet)
 pg import passwords.txt   # add passwords from a text file
 pg export                 # save everything to an unencrypted text file (careful)
 ```

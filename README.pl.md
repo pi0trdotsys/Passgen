@@ -76,6 +76,7 @@ pg get github -c          # pokaż je i skopiuj do schowka
 pg ls                     # lista nazw
 pg rm github              # usuń wpis
 pg passwd                 # zmień hasło główne
+pg leaks                  # sprawdź w Have I Been Pwned, czy hasła wyciekły (internet)
 pg import passwords.txt   # dodaj hasła z pliku tekstowego
 pg export                 # zapisz wszystko do niezaszyfrowanego pliku (ostrożnie)
 ```

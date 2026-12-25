@@ -11,6 +11,7 @@ Użycie:
   pg ls                     # lista etykiet
   pg rm <label>             # usuń wpis
   pg passwd                 # zmień master password
+  pg leaks [label]          # sprawdź w Have I Been Pwned, czy hasła wyciekły (internet)
   pg import passwords.txt   # importuj z plaintext (migracja)
   pg export                 # wyeksportuj wszystko (plaintext, ostrożnie)
 
@@ -225,6 +226,32 @@ def git_push(label: str = "update") -> None:
         return
     print(tr("  ☁️   Zsynchronizowano z GitHub.", "  ☁️   Synced with GitHub."))
 
+# ── Have I Been Pwned ────────────────────────────────────────────────────────
+def leak_count(password: str) -> int:
+    """Ile razy hasło wystąpiło w znanych wyciekach. OSError = nie udało się sprawdzić.
+
+    Serwer dostaje tylko 5 pierwszych znaków skrótu SHA-1 i odsyła końcówki wszystkich
+    skrótów, które tak się zaczynają. Właściwej końcówki szukamy już na tym komputerze."""
+    import http.client
+    import urllib.request
+
+    digest = hashlib.sha1(password.encode("utf-8"), usedforsecurity=False).hexdigest().upper()  # SHA-1 narzuca API, nic nie chroni
+    request = urllib.request.Request(
+        f"https://api.pwnedpasswords.com/range/{digest[:5]}",
+        headers={"Add-Padding": "true"},  # rozmiar dopełnionej odpowiedzi nie zdradza, o co pytamy
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            body = response.read().decode("utf-8", "replace")
+    except http.client.HTTPException as e:
+        raise OSError(tr(f"urwana odpowiedź ({e})", f"the answer was cut off ({e})")) from e
+
+    rows = [line.partition(":") for line in body.splitlines()]
+    if not rows or not all(count.isdigit() for _, _, count in rows):
+        raise OSError(tr("serwer nie odesłał listy skrótów", "the server did not send a list of hashes"))
+    # licznik 0 to dopełnienie odpowiedzi, nie wyciek
+    return sum(int(count) for suffix, _, count in rows if suffix == digest[5:])
+
 # ── Generator haseł ──────────────────────────────────────────────────────────
 def generate_password(length: int, use_upper: bool, use_digits: bool, use_special: bool) -> str:
     alphabet = string.ascii_lowercase
@@ -403,6 +430,49 @@ def cmd_passwd(args) -> None:
     print(tr("  ✅ Master password zmienione. Zapamiętaj je — stare przestaje działać.\n", "  ✅ Master password changed. Remember it: the old one no longer works.\n"))
 
 
+def cmd_leaks(args) -> None:
+    """Sprawdź w Have I Been Pwned, czy hasła z vault wyciekły."""
+    if not vault_exists():
+        print(tr("❌  Vault nie istnieje.", "❌  There is no vault."))
+        sys.exit(1)
+
+    master = get_master_password()
+    vault  = load_vault(master)
+
+    if args.label and args.label not in vault:
+        print(tr(f"❌  Brak etykiety '{args.label}'.", f"❌  No entry with the label '{args.label}'."))
+        sys.exit(1)
+    labels = [args.label] if args.label else sorted(vault)
+    if not labels:
+        print(tr("Vault jest pusty.", "The vault is empty."))
+        return
+
+    print(tr("\n  Pytam api.pwnedpasswords.com. Wysyłam tylko 5 pierwszych znaków skrótu każdego hasła.\n",
+             "\n  Asking api.pwnedpasswords.com. Only the first 5 characters of each password's hash are sent.\n"))
+    leaked = 0
+    for i, label in enumerate(labels):
+        try:
+            count = leak_count(vault[label]["password"])
+        except OSError as e:
+            print(tr(f"❌  Nie udało się sprawdzić '{label}': {e}", f"❌  Could not check '{label}': {e}"))
+            print(tr(f"    Niesprawdzone hasła: {len(labels) - i} z {len(labels)}.", f"    Passwords not checked: {len(labels) - i} of {len(labels)}."))
+            sys.exit(1)
+        if count:
+            leaked += 1
+            print(tr(f"  ⚠️  {label}: w wyciekach {count} {'raz' if count == 1 else 'razy'}",
+                     f"  ⚠️  {label}: found in leaks {count} {'time' if count == 1 else 'times'}"))
+        else:
+            print(f"  ✅ {label}")
+
+    if leaked:
+        print(tr(f"\n  Hasła z wycieków: {leaked} z {len(labels)}. Zmień je w serwisach.",
+                 f"\n  Leaked passwords: {leaked} of {len(labels)}. Change them on the websites."))
+        print(tr("  Nowe hasło pod tą samą etykietą: pg --label <etykieta>\n", "  New password under the same label: pg --label <label>\n"))
+    else:
+        print(tr(f"\n  Sprawdzone hasła: {len(labels)}. Żadnego nie ma w znanych wyciekach.\n",
+                 f"\n  Passwords checked: {len(labels)}. None of them is in a known leak.\n"))
+
+
 def cmd_import(args) -> None:
     """Importuj z plaintext passwords.txt (migracja)."""
     src = Path(args.file)
@@ -507,6 +577,10 @@ def main() -> None:
     # pg passwd
     sub.add_parser("passwd", help=tr("Zmień master password", "Change the master password"))
 
+    # pg leaks [label]
+    p_leaks = sub.add_parser("leaks", help=tr("Sprawdź w Have I Been Pwned, czy hasła wyciekły (internet)", "Check with Have I Been Pwned whether passwords leaked (internet)"))
+    p_leaks.add_argument("label", nargs="?", help=tr("Tylko ta etykieta (domyślnie wszystkie)", "Only this label (all by default)"))
+
     # pg import <plik>
     p_import = sub.add_parser("import", help=tr("Importuj z plaintext passwords.txt", "Import from a plain text passwords.txt"))
     p_import.add_argument("file", nargs="?", default="passwords.txt")
@@ -529,6 +603,7 @@ def main() -> None:
     elif args.command == "ls":     cmd_ls(args)
     elif args.command == "rm":     cmd_rm(args)
     elif args.command == "passwd": cmd_passwd(args)
+    elif args.command == "leaks":  cmd_leaks(args)
     elif args.command == "import": cmd_import(args)
     elif args.command == "export": cmd_export(args)
     else:
