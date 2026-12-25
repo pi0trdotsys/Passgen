@@ -125,3 +125,10 @@ def test_empty_vault(pg, capsys):
     server = Hibp()
     pg(server, "leaks")
     assert server.requests == [] and "Vault jest pusty" in capsys.readouterr().out
+
+
+def test_english_messages(pg, capsys, monkeypatch):
+    monkeypatch.setattr(passgen, "LANGUAGE", "en")
+    pg(Hibp(), "leaks")
+    out = capsys.readouterr().out
+    assert "github: found in leaks 3861493 times" in out and "Leaked passwords: 1 of 2" in out
